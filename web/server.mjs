@@ -48,7 +48,10 @@ function keccak256(ascii){
   const R=[[0,36,3,41,18],[1,44,10,45,2],[62,6,43,15,61],[28,55,25,21,56],[27,20,39,8,14]];
   const M=(1n<<64n)-1n, rot=(x,n)=>((x<<BigInt(n))|(x>>BigInt(64-n)))&M;
   const bytes=[...new TextEncoder().encode(ascii)]; const rate=136;
-  bytes.push(0x01); while(bytes.length%rate!==rate-1)bytes.push(0); bytes.push(0x80);
+  // pad10*1: append 0x01, zero-fill to a whole number of blocks, then set the
+  // top bit of the final byte (merges into 0x81 when the message ends exactly
+  // one byte short of a block boundary).
+  bytes.push(0x01); while(bytes.length%rate!==0)bytes.push(0); bytes[bytes.length-1]|=0x80;
   const S=new Array(25).fill(0n);
   for(let off=0;off<bytes.length;off+=rate){
     for(let i=0;i<rate/8;i++){let v=0n;for(let j=7;j>=0;j--)v=(v<<8n)|BigInt(bytes[off+i*8+j]);S[i]^=v;}
@@ -70,7 +73,8 @@ const word=(h,i)=>h.slice(2+i*64,2+(i+1)*64);
 const asAddr=(w)=>"0x"+w.slice(24);
 const asUint=(w)=>BigInt("0x"+w);
 function encTail(s){const b=[...new TextEncoder().encode(s)];return b.length.toString(16).padStart(64,"0")+b.map(x=>x.toString(16).padStart(2,"0")).join("").padEnd(Math.ceil(b.length/32)*64||64,"0");}
-function decStr(hex,offWord){const off=Number(asUint(word(hex,offWord)));const len=Number(asUint("0x"+hex.slice(2+off*2,2+off*2+64)));const data=hex.slice(2+off*2+64,2+off*2+64+len*2);return new TextDecoder().decode(Uint8Array.from(data.match(/../g).map(x=>parseInt(x,16))));}
+function decStrAt(hex,absOff){const len=Number(asUint(word(hex,absOff/32)));if(len===0)return "";const data=hex.slice(2+absOff*2+64,2+absOff*2+64+len*2);return new TextDecoder().decode(Uint8Array.from(data.match(/../g).map(x=>parseInt(x,16))));}
+function decStr(hex,offWord){return decStrAt(hex,Number(asUint(word(hex,offWord))));}
 async function call(data){return rpc("eth_call",[{to:CFG.contract,data},"latest"]);}
 async function check(){
   const a=document.getElementById("addr").value.trim(), n=document.getElementById("name").value;
@@ -93,8 +97,12 @@ async function board(){
     let rows="";
     for(let i=0;i<cnt;i++){
       const r=await call(sel("getInvoice(uint256)")+i.toString(16).padStart(64,"0"));
-      const merchant=asAddr(word(r,0)), amount=Number(asUint(word(r,1)))/1e6, status=Number(asUint(word(r,3)));
-      rows+="<tr><td>#"+i+"</td><td>"+decStr(r,2)+"</td><td>"+amount.toFixed(2)+" tUSD8</td><td>"+["OPEN","PAID","CANCELLED"][status]+"</td><td><code>"+merchant+"</code></td></tr>";
+      // getInvoice returns a struct (a dynamic tuple): word 0 is the offset to
+      // the tuple, then merchant, amount, memo offset (relative to the tuple
+      // start at byte 32), status, payer, createdAt, then the memo tail.
+      const merchant=asAddr(word(r,1)), amount=Number(asUint(word(r,2)))/1e6, status=Number(asUint(word(r,4)));
+      const memo=decStrAt(r,32+Number(asUint(word(r,3))));
+      rows+="<tr><td>#"+i+"</td><td>"+memo+"</td><td>"+amount.toFixed(2)+" tUSD8</td><td>"+["OPEN","PAID","CANCELLED"][status]+"</td><td><code>"+merchant+"</code></td></tr>";
     }
     el.innerHTML=cnt?"<table><tr><th>Invoice</th><th>Memo</th><th>Amount</th><th>Status</th><th>Merchant</th></tr>"+rows+"</table>":"No invoices yet.";
   }catch(e){el.textContent="Could not load invoices: "+e.message;}
